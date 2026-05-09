@@ -1,0 +1,43 @@
+[project]
+name = "cos-bot"
+version = "0.1.0"
+description = "Personal CoS Telegram bot — proxies user voice/text to a Maya-style CEO agent in Paperclip"
+requires-python = ">=3.12"
+dependencies = [
+    "aiogram>=3.4,<4",
+    "httpx>=0.27,<1",
+    "openai>=1.40,<2",
+    "pydantic-settings>=2.4",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+]
+
+[project.scripts]
+cos-bot = "cos_bot.__main__:run"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cos_bot"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "RUF"]
+ignore = ["S101"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true

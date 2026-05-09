@@ -1,0 +1,116 @@
+# arty-cos / docker-compose.yml
+#
+# Фаза 0.5 — поднимаем только postgres.
+# В Фазе 1 раскомментируем paperclip.
+# В Фазе 2 раскомментируем cos-bot.
+#
+# Все сервисы доступны только в локальной Docker-сети + tailnet.
+# Наружу (publish) — ничего.
+
+name: arty-cos
+
+networks:
+  default:
+    name: arty-cos
+    driver: bridge
+
+volumes:
+  postgres_data:
+    name: arty-cos_postgres_data
+  paperclip_data:
+    name: arty-cos_paperclip_data
+
+services:
+
+  # ─── Postgres 16 — общий для Paperclip и CoS ────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: arty-cos-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD не задан в .env}
+      POSTGRES_DB: cos
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    # Биндим только на localhost (плюс docker network)
+    # Доступ из tailnet — через `docker exec` или пробрасывать SSH-туннелем
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cos} -d cos"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ─── Paperclip — orchestration control plane ────────────────────────────────
+  # Образ хранит данные/конфиг в volume /paperclip (sqlite + json), а НЕ в
+  # Postgres. БД `paperclip` в Postgres мы оставили на будущее — пока не
+  # подключаем (в env-конфиге образа нет DATABASE_URL).
+  # Tools-уровень (Claude Code, Codex, opencode) предустановлен в образе и
+  # подхватит ANTHROPIC_API_KEY / OPENAI_API_KEY из env, когда они появятся.
+  paperclip:
+    # Pinned by digest: every Paperclip upgrade is an explicit edit here +
+    # re-validation of paperclip-patches/ (see paperclip-patches/README.md).
+    image: ghcr.io/paperclipai/paperclip@sha256:a3263963b31a632743905dbc236422a05368a951958416af0cc0f0d362fbff04
+    container_name: arty-cos-paperclip
+    restart: unless-stopped
+    environment:
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET не задан в .env}
+      PAPERCLIP_AGENT_JWT_SECRET: ${PAPERCLIP_AGENT_JWT_SECRET:?PAPERCLIP_AGENT_JWT_SECRET не задан в .env}
+      PAPERCLIP_PUBLIC_URL: ${PAPERCLIP_PUBLIC_URL:?PAPERCLIP_PUBLIC_URL не задан в .env}
+      BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-${PAPERCLIP_PUBLIC_URL}}
+      PAPERCLIP_ALLOWED_HOSTNAMES: ${PAPERCLIP_ALLOWED_HOSTNAMES:?PAPERCLIP_ALLOWED_HOSTNAMES не задан в .env}
+      # Internal docker DNS for agent runs (claude_local + others). Tailnet
+      # hostname doesn't resolve from inside the container; this URL must be
+      # reachable from agent processes spawned by Paperclip. Honored thanks to
+      # paperclip-patches/index.js (see that file's README).
+      PAPERCLIP_RUNTIME_API_URL: http://paperclip:3100
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - paperclip_data:/paperclip
+      - /opt/arty-cos/skills:/skills:ro       # Phase A — arty-skills (RO)
+      - /opt/arty-cos/vault:/vault            # Phase B — arty-vault (RW)
+      - ./paperclip-patches/index.js:/app/server/dist/index.js:ro   # B1 patch (P2.4)
+    ports:
+      - "127.0.0.1:3100:3100"   # доступ через `tailscale serve` → HTTPS
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ─── CoS — Telegram chief of staff bot (Phase 2) ────────────────────────────
+  # Bot talks to the CEO agent via Paperclip API. MVP uses BOARD-level token;
+  # agent-key scope was insufficient for arbitrary-assignee issue creation.
+  # Issue-per-message conversation model, 5s polling, file-backed state (no DB).
+  cos-bot:
+    build:
+      context: ../bot
+      dockerfile: Dockerfile
+    image: arty-cos-bot:dev
+    container_name: arty-cos-bot
+    restart: unless-stopped
+    depends_on:
+      paperclip:
+        condition: service_started
+    env_file:
+      - ./.env
+    environment:
+      PAPERCLIP_URL: http://paperclip:3100
+      LOG_LEVEL: INFO
+      STATE_FILE: /state/bot-state.json
+    volumes:
+      - /opt/arty-cos/bot-state:/state           # persistent bot state (issue↔chat mapping)
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
